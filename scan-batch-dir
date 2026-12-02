@@ -1831,8 +1831,6 @@ def main():
                 f"created new column at position {letter} "
                 f"(column {df.columns.get_loc(col) + 1})."
             )
-            print(f"Warning: Required column '{col}' not found in Google Sheet; "
-                  f"it will be added as column {letter}.")
 
     dupe_cols = df.columns[df.columns.duplicated()].tolist()
     if dupe_cols:

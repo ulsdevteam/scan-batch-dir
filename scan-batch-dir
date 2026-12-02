@@ -29,6 +29,19 @@ NUMERIC_COLUMNS = ["level", "field_weight", "model"]
 # update_google_sheet() doesn't need its own metadata call.
 sheet_grids = {}
 
+
+def cache_sheet_grids(spreadsheet_metadata):
+    """Populate sheet_grids from a spreadsheets().get() response."""
+    sheet_grids.clear()
+    for tab in spreadsheet_metadata.get('sheets', []):
+        tab_props = tab['properties']
+        tab_grid_props = tab_props.get('gridProperties', {})
+        sheet_grids[tab_props['title']] = {
+            'sheetId': tab_props['sheetId'],
+            'rowCount': tab_grid_props.get('rowCount', 0),
+            'columnCount': tab_grid_props.get('columnCount', 0),
+        }
+
 # Setup the log file format.
 log_formatter = logging.Formatter(
     fmt='%(asctime)s.%(msecs)03d %(levelname)s %(message)s',
@@ -191,15 +204,7 @@ def check_sheet_protections(spreadsheet_id: str, credentials_file: str) -> tuple
         ).execute()
 
         # Cache each tab's grid size for update_google_sheet().
-        sheet_grids.clear()
-        for tab in result.get('sheets', []):
-            tab_props = tab['properties']
-            tab_grid_props = tab_props.get('gridProperties', {})
-            sheet_grids[tab_props['title']] = {
-                'sheetId': tab_props['sheetId'],
-                'rowCount': tab_grid_props.get('rowCount', 0),
-                'columnCount': tab_grid_props.get('columnCount', 0),
-            }
+        cache_sheet_grids(result)
 
         blocking_protections = []
 
@@ -436,14 +441,7 @@ def update_google_sheet(
                 spreadsheetId=spreadsheet_id,
                 fields="sheets(properties(sheetId,title,gridProperties(rowCount,columnCount)))"
             ).execute()
-            for tab in meta.get('sheets', []):
-                tab_props = tab['properties']
-                tab_grid_props = tab_props.get('gridProperties', {})
-                sheet_grids[tab_props['title']] = {
-                    'sheetId': tab_props['sheetId'],
-                    'rowCount': tab_grid_props.get('rowCount', 0),
-                    'columnCount': tab_grid_props.get('columnCount', 0),
-                }
+            cache_sheet_grids(meta)
             grid = sheet_grids.get(sheet_name)
             if grid is None:
                 return False, f"Sheet tab '{sheet_name}' not found"
@@ -1828,7 +1826,7 @@ def main():
             new_columns.append((col, letter))
             logger.warning(
                 f"Required column '{col}' not found in Google Sheet; "
-                f"created new column at position {letter} "
+                f"adding it as new column {letter} "
                 f"(column {df.columns.get_loc(col) + 1})."
             )
 

@@ -25,6 +25,23 @@ REQUIRED_MINOR = 12
 # write; otherwise numeric data validation flags them as invalid.
 NUMERIC_COLUMNS = ["level", "field_weight", "model"]
 
+# Grid sizes per tab, populated by check_sheet_protections() so that
+# update_google_sheet() doesn't need its own metadata call.
+sheet_grids = {}
+
+
+def cache_sheet_grids(spreadsheet_metadata):
+    """Populate sheet_grids from a spreadsheets().get() response."""
+    sheet_grids.clear()
+    for tab in spreadsheet_metadata.get('sheets', []):
+        tab_props = tab['properties']
+        tab_grid_props = tab_props.get('gridProperties', {})
+        sheet_grids[tab_props['title']] = {
+            'sheetId': tab_props['sheetId'],
+            'rowCount': tab_grid_props.get('rowCount', 0),
+            'columnCount': tab_grid_props.get('columnCount', 0),
+        }
+
 # Setup the log file format.
 log_formatter = logging.Formatter(
     fmt='%(asctime)s.%(msecs)03d %(levelname)s %(message)s',
@@ -182,8 +199,12 @@ def check_sheet_protections(spreadsheet_id: str, credentials_file: str) -> tuple
 
         result = service.spreadsheets().get(
             spreadsheetId=spreadsheet_id,
-            fields="sheets(properties(sheetId,title),protectedRanges)"
+            fields=("sheets(properties(sheetId,title,"
+                    "gridProperties(rowCount,columnCount)),protectedRanges)")
         ).execute()
+
+        # Cache each tab's grid size for update_google_sheet().
+        cache_sheet_grids(result)
 
         blocking_protections = []
 
@@ -405,6 +426,50 @@ def update_google_sheet(
                 'majorDimension': 'COLUMNS',
                 'values': [[col] + vals],
             })
+
+        # Make sure the grid is big enough for what we're about to write.
+        needed_cols = max(
+            (df.columns.get_loc(col_name) for col_name in managed if col_name in df.columns),
+            default=-1
+        ) + 1
+        needed_rows = len(df) + 1  # +1 for the header row
+
+        grid = sheet_grids.get(sheet_name)
+        if grid is None:
+            # Fallback if the cache wasn't populated (e.g. called standalone).
+            meta = service.spreadsheets().get(
+                spreadsheetId=spreadsheet_id,
+                fields="sheets(properties(sheetId,title,gridProperties(rowCount,columnCount)))"
+            ).execute()
+            cache_sheet_grids(meta)
+            grid = sheet_grids.get(sheet_name)
+            if grid is None:
+                return False, f"Sheet tab '{sheet_name}' not found"
+
+        new_rows = max(grid['rowCount'], needed_rows)
+        new_cols = max(grid['columnCount'], needed_cols)
+
+        if new_rows > grid['rowCount'] or new_cols > grid['columnCount']:
+            logger.info(
+                f"update_google_sheet - Expanding grid from "
+                f"{grid['rowCount']}x{grid['columnCount']} to {new_rows}x{new_cols}."
+            )
+            service.spreadsheets().batchUpdate(
+                spreadsheetId=spreadsheet_id,
+                body={'requests': [{
+                    'updateSheetProperties': {
+                        'properties': {
+                            'sheetId': grid['sheetId'],
+                            'gridProperties': {
+                                'rowCount': new_rows,
+                                'columnCount': new_cols,
+                            },
+                        },
+                        'fields': 'gridProperties(rowCount,columnCount)',
+                    }
+                }]}
+            ).execute()
+            grid['rowCount'], grid['columnCount'] = new_rows, new_cols
 
         # Update only those columns in a single API call.
         result = service.spreadsheets().values().batchUpdate(
@@ -1752,9 +1817,18 @@ def main():
         print(f"Error: Failed to read Google Sheet: {google_sheet_id},{google_sheet_name}. Exiting.")
         sys.exit(1)
 
-    # Ensure all required_columns exist.
+    # Ensure all required_columns exist, logging any that had to be created.
+    new_columns = []
     for col in required_columns:
-        df = add_column(df, col)
+        if col not in df.columns:
+            df = add_column(df, col)
+            letter = col_letter(df.columns.get_loc(col))
+            new_columns.append((col, letter))
+            logger.warning(
+                f"Required column '{col}' not found in Google Sheet; "
+                f"adding it as new column {letter} "
+                f"(column {df.columns.get_loc(col) + 1})."
+            )
 
     dupe_cols = df.columns[df.columns.duplicated()].tolist()
     if dupe_cols:
@@ -1787,6 +1861,13 @@ def main():
     if success:
         logger.info(f"Successfully Updated Google Sheet.")
         print(f"Successfully Updated Google Sheet.")
+        if new_columns:
+            created = ", ".join(
+                f"'{col_name}' ({col_letter_name})"
+                for col_name, col_letter_name in new_columns
+            )
+            logger.info(f"Created columns in sheet: {created}")
+            print(f"Created columns in sheet: {created}")
     else:
         logger.warning(f"Failed to update Google Sheet: {msg}")
         print(f"Failed to update Google Sheet: {msg}")

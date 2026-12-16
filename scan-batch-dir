@@ -1228,6 +1228,11 @@ def process_file(df: pd.DataFrame, file_path: str, level):
         row_data = {
             id_column: pid,
             'file': file_path,
+            # The path of the file as found by the scan. For a .tif this stays
+            # the .tif path even though 'file' is replaced with the .jp2 path
+            # below. Transcript and unrecognized files replace row_data later
+            # and so never record an original_file.
+            'original_file': file_path,
             'parent_id': parent_folder,
             'field_weight': file_weight,
             'field_model': imodel,
@@ -1252,6 +1257,16 @@ def process_file(df: pd.DataFrame, file_path: str, level):
         # Process any .jp2 files.
         elif file_ext.lower() == ".jp2":
             logger.info(f"File is type: JP2")
+            
+            # A .jp2 may be a derivative that this script created from a .tif
+            # in the same folder (same PID). Never let a .jp2 overwrite an
+            # original_file that is already recorded for the row, so the .tif
+            # path wins regardless of the order the files are encountered in.
+            existing_original = get_value_from_df(df, id_column, pid, 'original_file')
+            if existing_original is not None and not pd.isna(existing_original) \
+                    and str(existing_original).strip():
+                logger.info(f"JP2: original_file already set for {pid}; not overwriting.")
+                row_data.pop('original_file', None)
 
         # Process any audio files.
         elif file_ext.lower() == ".mp3":
@@ -1762,7 +1777,7 @@ def main():
         id_column = args.id_column
 
     # Required Sheet Columns:
-    required_columns = [id_column, "file", "level", "parent_id",
+    required_columns = [id_column, "file", "original_file", "level", "parent_id",
         "field_weight", "field_model", "model", "field_resource_type", "transcript"]
 
     # Create the Log file.
